@@ -27,6 +27,7 @@ import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.content.ContextCompat
 import com.tongway.translator.App
 import com.tongway.translator.FingerSelect
 import com.tongway.translator.PageLayout
@@ -92,6 +93,8 @@ class OverlayController(private val service: AccessibilityService) {
 
     private var highlight: HighlightView? = null
     private var popup: Popup? = null
+    /** Куда пользователь перетащил окно перевода (левый верхний угол на экране); null — ставим рядом с текстом. */
+    private var popupPosition: Point? = null
     private var translateJob: Job? = null
     private var lastOutsideDismiss = 0L
 
@@ -210,6 +213,7 @@ class OverlayController(private val service: AccessibilityService) {
 
     fun hideBubble() {
         stopLive()
+        popupPosition = null
         snapAnimator?.cancel()
         exitFingerMode()
         removeDragViews()
@@ -224,6 +228,7 @@ class OverlayController(private val service: AccessibilityService) {
     fun onScreenChanged() {
         // Поворот экрана: Live не выключается, а ждёт нового наведения кружка.
         liveSession?.onScreenChanged()
+        popupPosition = null
         val view = bubble ?: return
         dismissPopup()
         closeScreenTranslation()
@@ -1174,6 +1179,8 @@ class OverlayController(private val service: AccessibilityService) {
 
         private val params: WindowManager.LayoutParams
         private var attached = false
+        /** Свёрнутое окно — маленький значок; касание разворачивает обратно. */
+        private var chip: TextView? = null
 
         init {
             root.background = popupBackground()
@@ -1203,7 +1210,46 @@ class OverlayController(private val service: AccessibilityService) {
             root.findViewById<View>(R.id.menuSettings).setOnClickListener { openActivity(SettingsActivity::class.java) }
             root.findViewById<View>(R.id.menuFinger).setOnClickListener { enterFingerMode() }
             setActionsVisible(false)
-            attached = addWindow(root, params.also { it.y = placeY(measureHeight()) })
+            // Окно можно перетаскивать за шапку; место запоминается для следующих переводов.
+            root.findViewById<View>(R.id.popupHeader).setOnTouchListener(
+                DragTouch(params, root, onMoved = { x, y -> popupPosition = Point(x, y) })
+            )
+            root.findViewById<View>(R.id.popupBtnMinimize).setOnClickListener { minimize() }
+            placeWindow(measureHeight())
+            attached = addWindow(root, params)
+        }
+
+        /** Свернуть: окно прячется, вместо него маленький значок «● Перевод» (его тоже можно двигать). */
+        private fun minimize() {
+            if (!attached || chip != null) return
+            removeHighlight()
+            val left = params.x + windowOffset.x
+            val top = params.y + windowOffset.y
+            root.visibility = View.GONE
+            val view = TextView(context).apply {
+                setText(R.string.popup_minimized)
+                setTextColor(ContextCompat.getColor(context, R.color.accent_light))
+                textSize = 14f
+                typeface = context.resources.getFont(R.font.inter_medium)
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                background = popupBackground()
+                contentDescription = context.getString(R.string.popup_minimized)
+            }
+            val chipParams = overlayParams(
+                WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT, touchable = true,
+            ).apply {
+                x = left - windowOffset.x
+                y = top - windowOffset.y
+            }
+            view.setOnTouchListener(DragTouch(chipParams, view, onTap = { restore() }))
+            if (addWindow(view, chipParams)) chip = view else root.visibility = View.VISIBLE
+        }
+
+        private fun restore() {
+            chip?.let { removeWindow(it) }
+            chip = null
+            root.visibility = View.VISIBLE
+            reposition()
         }
 
         /** Кнопки «Весь текст» и «Поверх фото» для текста с картинки. */
@@ -1290,6 +1336,8 @@ class OverlayController(private val service: AccessibilityService) {
 
         fun remove() {
             dna.animating = false
+            chip?.let { removeWindow(it) }
+            chip = null
             if (attached) removeWindow(root)
             attached = false
         }
@@ -1315,9 +1363,21 @@ class OverlayController(private val service: AccessibilityService) {
         }
 
         private fun reposition() {
-            if (!attached) return
-            params.y = placeY(measureHeight())
+            if (!attached || chip != null) return
+            placeWindow(measureHeight())
             runCatching { windowManager.updateViewLayout(root, params) }
+        }
+
+        /** Пользователь двигал окно — ставим туда (целиком на экране), иначе рядом с текстом. */
+        private fun placeWindow(height: Int) {
+            val manual = popupPosition
+            if (manual == null) {
+                params.y = placeY(height)
+                return
+            }
+            val screen = screenSize()
+            params.x = manual.x.coerceIn(0, maxOf(0, screen.x - params.width)) - windowOffset.x
+            params.y = manual.y.coerceIn(0, maxOf(0, screen.y - height)) - windowOffset.y
         }
 
         /** Под текстом, если там хватает места, иначе над ним, иначе у края экрана. */
@@ -1343,6 +1403,59 @@ class OverlayController(private val service: AccessibilityService) {
                 else -> top
             }
             return y.coerceIn(0, maxOf(0, screenHeight - height)) - windowOffset.y
+        }
+    }
+
+    /**
+     * Перетаскивание окна пальцем: после небольшого сдвига окно едет за пальцем и не выходит за экран.
+     * Касание без сдвига — onTap. onMoved получает новое место (левый верхний угол на экране).
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    private inner class DragTouch(
+        private val params: WindowManager.LayoutParams,
+        private val window: View,
+        private val onTap: (() -> Unit)? = null,
+        private val onMoved: ((Int, Int) -> Unit)? = null,
+    ) : View.OnTouchListener {
+        private var downX = 0f
+        private var downY = 0f
+        private var startX = 0
+        private var startY = 0
+        private var dragging = false
+
+        override fun onTouch(view: View, event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.rawX
+                    downY = event.rawY
+                    startX = params.x
+                    startY = params.y
+                    dragging = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    if (!dragging && hypot(dx, dy) > touchSlop) dragging = true
+                    if (dragging) {
+                        val screen = screenSize()
+                        val w = window.width
+                        val h = window.height
+                        params.x = (startX + dx.roundToInt() + windowOffset.x).coerceIn(0, maxOf(0, screen.x - w)) - windowOffset.x
+                        params.y = (startY + dy.roundToInt() + windowOffset.y).coerceIn(0, maxOf(0, screen.y - h)) - windowOffset.y
+                        runCatching { windowManager.updateViewLayout(window, params) }
+                    }
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (dragging) {
+                        onMoved?.invoke(params.x + windowOffset.x, params.y + windowOffset.y)
+                    } else {
+                        onTap?.invoke()
+                    }
+                    dragging = false
+                }
+                MotionEvent.ACTION_CANCEL -> dragging = false
+            }
+            return true
         }
     }
 

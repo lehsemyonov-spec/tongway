@@ -9,11 +9,13 @@
     android:paddingEnd="14dp"
     android:paddingBottom="12dp">
 
-    <!-- Шапка: элементы со слайдов и пара языков. -->
+    <!-- Шапка: элементы со слайдов, пара языков и «свернуть». За шапку окно можно перетаскивать. -->
     <LinearLayout
+        android:id="@+id/popupHeader"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
+        android:minHeight="34dp"
         android:orientation="horizontal">
 
         <ImageView
@@ -29,23 +31,43 @@
             android:importantForAccessibility="no"
             android:src="@drawable/deco_toggle" />
 
-        <Space
+        <FrameLayout
             android:layout_width="0dp"
-            android:layout_height="0dp"
-            android:layout_weight="1" />
-
-        <TextView
-            android:id="@+id/popupLang"
-            style="@style/Tongway.Title"
-            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_chip_ok"
-            android:paddingStart="8dp"
-            android:paddingTop="3dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="3dp"
-            android:textSize="11sp"
-            android:visibility="gone" />
+            android:layout_marginStart="8dp"
+            android:layout_weight="1">
+
+            <TextView
+                android:id="@+id/popupLang"
+                style="@style/Tongway.Title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="end|center_vertical"
+                android:background="@drawable/bg_chip_ok"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="8dp"
+                android:paddingTop="3dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="3dp"
+                android:textSize="11sp"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <!-- Свернуть окно в маленький значок, как «_» в Windows. -->
+        <TextView
+            android:id="@+id/popupBtnMinimize"
+            style="@style/Tongway.PillSmall.Outline"
+            android:layout_width="30dp"
+            android:layout_height="30dp"
+            android:layout_marginStart="8dp"
+            android:contentDescription="@string/popup_minimize"
+            android:minHeight="0dp"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingBottom="6dp"
+            android:text="_"
+            android:textSize="14sp" />
     </LinearLayout>
 
     <!-- Пока идёт перевод — крутится маленькая ДНК. -->
